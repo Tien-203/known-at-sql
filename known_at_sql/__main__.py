@@ -40,8 +40,11 @@ def reject_duplicate_fields(pairs):
 
 
 def read_json(path):
-    return json.loads(bounded_read(path, 4 * 1024 * 1024),
-                      object_pairs_hook=reject_duplicate_fields)
+    data = bounded_read(path, 4 * 1024 * 1024)
+    try:
+        return json.loads(data, object_pairs_hook=reject_duplicate_fields)
+    except RecursionError:
+        raise Unsupported("JSON nesting is too deep") from None
 
 
 def write_report(path, report):
