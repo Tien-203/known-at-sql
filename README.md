@@ -2,6 +2,12 @@
 
 Replay an existing feature query against two versions of its inputs, then inspect which source revisions can explain the difference. Known-at SQL ships a local synthetic simulation and a bounded DuckDB audit. Its results establish what follows from the supplied histories and query.
 
+## Demo
+
+[Watch the 68-second Gemini-narrated demo](https://github.com/Tien-203/known-at-sql/releases/download/v0.2.0/known-at-sql-demo.mp4). It shows an unchanged dbt-compiled query replaying from 30 to 92 on synthetic data, then isolates the two source revisions.
+
+[Run the same dbt walkthrough](examples/dbt_duckdb/README.md).
+
 ## Quickstart
 
 Use Python 3.11 or newer. From the checkout, install the pinned dependency and generate the synthetic incidents.
