@@ -8,6 +8,7 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from itertools import combinations
 
 import duckdb
 
@@ -16,6 +17,8 @@ MAX_TABLES = 12
 MAX_TABLE_ROWS = 25_000
 MAX_OUTPUT_ROWS = 10_000
 MAX_CHANGES = 100
+MAX_GROUP_BUDGET = 64
+MAX_GROUP_SIZE = 4
 MAX_CELL_BYTES = 64 * 1024
 MAX_ROW_BYTES = 256 * 1024
 MAX_CHANGE_BYTES = 6 * 1024 * 1024
@@ -310,6 +313,53 @@ def revert(connection, source, key, wanted):
         insert(connection, source["name"], len(source["columns"]), [wanted[:-3]])
 
 
+def evaluate_reversion(replay, query, revisions):
+    replay.execute("BEGIN TRANSACTION")
+    try:
+        for source, key, old, _ in revisions:
+            revert(replay, source, key, old)
+        return stable_result(replay, query)
+    finally:
+        replay.execute("ROLLBACK")
+
+
+def group_search(replay, query, audit_result, pending, changes, budget, max_size, change_bytes):
+    # Any superset of a known witness is nonminimal, independently of its result.
+    remaining = [
+        index for index, change in enumerate(changes) if not change["witness_changes_output"]
+    ]
+    sizes = range(2, max_size + 1)
+    total = sum(math.comb(len(pending), size) for size in sizes)
+    singleton_pruned = total - sum(math.comb(len(remaining), size) for size in sizes)
+    report = {
+        "budget": budget, "max_size": max_size, "tested": 0, "pruned": singleton_pruned,
+        "total_candidates": total, "complete": True, "witnesses": [],
+    }
+    proven = set()
+    for size in sizes:
+        for indices in combinations(remaining, size):
+            if any(subset in proven for smaller in range(2, size)
+                   for subset in combinations(indices, smaller)):
+                report["pruned"] += 1
+                continue
+            if report["tested"] == budget:
+                report["complete"] = False
+                return report
+            witness = evaluate_reversion(replay, query, (pending[index] for index in indices))
+            report["tested"] += 1
+            delta = witness_delta(audit_result, witness)
+            if delta is not None:
+                record = {"change_indices": list(indices), "witness_delta": delta}
+                change_bytes += len(canonical(record))
+                if change_bytes > MAX_CHANGE_BYTES:
+                    raise Unsupported(
+                        f"Revision and witness evidence exceeds the {MAX_CHANGE_BYTES}-byte limit"
+                    )
+                proven.add(indices)
+                report["witnesses"].append(record)
+    return report
+
+
 def reference_match(reference, cutoff, audit):
     if reference is None:
         return None
@@ -327,7 +377,12 @@ def reference_match(reference, cutoff, audit):
     }
 
 
-def audit(db_path, manifest, sql_bytes, cutoff, as_of, reference=None):
+def audit(db_path, manifest, sql_bytes, cutoff, as_of, reference=None, *,
+          group_budget=0, group_max_size=3):
+    if type(group_budget) is not int or not 0 <= group_budget <= MAX_GROUP_BUDGET:
+        raise Unsupported(f"Group budget must be between 0 and {MAX_GROUP_BUDGET}")
+    if type(group_max_size) is not int or not 2 <= group_max_size <= MAX_GROUP_SIZE:
+        raise Unsupported(f"Group max size must be between 2 and {MAX_GROUP_SIZE}")
     cutoff, as_of = utc(cutoff), utc(as_of)
     if cutoff > as_of:
         raise Unsupported("Cutoff must be at or before audit time")
@@ -381,9 +436,7 @@ def audit(db_path, manifest, sql_bytes, cutoff, as_of, reference=None):
         changes = []
         change_bytes = 0
         for source, key, old, new in pending:
-            revert(replay, source, key, old)
-            witness = stable_result(replay, query)
-            revert(replay, source, key, new)
+            witness = evaluate_reversion(replay, query, [(source, key, old, new)])
             delta = witness_delta(audit_result, witness)
             change = {
                 "source": source["name"],
@@ -397,6 +450,11 @@ def audit(db_path, manifest, sql_bytes, cutoff, as_of, reference=None):
             if change_bytes > MAX_CHANGE_BYTES:
                 raise Unsupported(f"Revision and witness evidence exceeds the {MAX_CHANGE_BYTES}-byte limit")
             changes.append(change)
+        if group_budget:
+            report["group_search"] = group_search(
+                replay, query, audit_result, pending, changes,
+                group_budget, group_max_size, change_bytes,
+            )
     changed = canonical(cutoff_result) != canonical(audit_result)
     matched = reference_match(reference, cutoff_result, audit_result)
     report.update(status="changed" if changed else "unchanged", cutoff_result=cutoff_result,

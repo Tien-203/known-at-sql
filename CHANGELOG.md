@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add optional bounded group counterfactual search for interacting source revisions.
+
 ## 0.1.0
 
 - Replay a deterministic feature SELECT on two availability-time snapshots in DuckDB.
