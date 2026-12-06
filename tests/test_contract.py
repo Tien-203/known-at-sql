@@ -63,3 +63,18 @@ class Contract(unittest.TestCase):
         result, report = self.audit("fraction", "SELECT 1", cutoff="2025-02-02T09:00:00.0000001Z")
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(report["status"], "unsupported")
+
+
+class JsonHandling(unittest.TestCase):
+    def test_decoder_recursion_maps_to_unsupported(self):
+        from unittest.mock import patch
+
+        from known_at_sql.__main__ import read_json
+        from known_at_sql.engine import Unsupported
+
+        with TemporaryDirectory() as directory:
+            data = Path(directory) / "input.json"
+            data.write_text("{}", encoding="utf-8")
+            with patch("known_at_sql.__main__.json.loads", side_effect=RecursionError):
+                with self.assertRaisesRegex(Unsupported, "JSON nesting is too deep"):
+                    read_json(data)

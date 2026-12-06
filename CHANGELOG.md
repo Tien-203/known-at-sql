@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Replay fully qualified dbt DuckDB sources through explicit in-memory relation mappings.
+- Add optional bounded group counterfactual search for interacting source revisions.
+
+- Report skipped cross-catalog group candidates and keep per-trial rollback.
+- Return the unsupported-input exit for excessive JSON nesting.
 
 ## 0.1.0
 

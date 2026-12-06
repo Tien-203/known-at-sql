@@ -40,8 +40,11 @@ def reject_duplicate_fields(pairs):
 
 
 def read_json(path):
-    return json.loads(bounded_read(path, 4 * 1024 * 1024),
-                      object_pairs_hook=reject_duplicate_fields)
+    data = bounded_read(path, 4 * 1024 * 1024)
+    try:
+        return json.loads(data, object_pairs_hook=reject_duplicate_fields)
+    except RecursionError:
+        raise Unsupported("JSON nesting is too deep") from None
 
 
 def write_report(path, report):
@@ -72,6 +75,10 @@ def main(argv=None):
     command.add_argument("--reference", type=Path)
     command.add_argument("--cutoff", required=True)
     command.add_argument("--as-of", required=True)
+    command.add_argument("--group-budget", type=int, default=0,
+                         help="Maximum group trials (0-64, default 0 disables group search).")
+    command.add_argument("--group-max-size", type=int, default=3,
+                         help="Maximum size of a group trial (2-4, default 3).")
     command.add_argument("--trust-local-inputs", action="store_true",
                          help="Confirm all supplied SQL and data files are trusted.")
     args = parser.parse_args(argv)
@@ -93,7 +100,8 @@ def main(argv=None):
         if args.reference is not None and reference is None:
             raise Unsupported("Reference JSON cannot be null")
         report = audit(args.db, read_json(args.manifest), bounded_read(args.sql, 256 * 1024),
-                       args.cutoff, args.as_of, reference)
+                       args.cutoff, args.as_of, reference,
+                       group_budget=args.group_budget, group_max_size=args.group_max_size)
     except Indeterminate as exc:
         report = {"format_version": 1, "status": "indeterminate", "reason": str(exc)}
     except (OSError, OverflowError, ValueError, duckdb.Error) as exc:
