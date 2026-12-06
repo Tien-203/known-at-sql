@@ -13,6 +13,8 @@ import duckdb
 
 
 MAX_TABLES = 12
+MAX_REPLAY_CATALOGS = 4
+MAX_REPLAY_SCHEMAS = 8
 MAX_TABLE_ROWS = 25_000
 MAX_OUTPUT_ROWS = 10_000
 MAX_CHANGES = 100
@@ -89,6 +91,43 @@ def utc(value):
         raise Unsupported("Timestamp exceeds the supported UTC range") from exc
 
 
+def replay_relation(source):
+    if "relation" in source:
+        return tuple(source["relation"])
+    return (source["name"],)
+
+
+def qualified(relation):
+    return ".".join(map(identifier, relation))
+
+
+def mapped_schemas(sources):
+    # DuckDB matches identifiers case-insensitively, even when quoted.
+    catalogs = {}
+    schemas = {}
+    targets = set()
+    for source in sources:
+        if "relation" not in source:
+            continue
+        relation = source["relation"]
+        if not isinstance(relation, list) or len(relation) != 3:
+            raise Unsupported("Relation must be [catalog, schema, table]")
+        for part in relation:
+            identifier(part)
+        catalog, schema, table = relation
+        key = tuple(part.lower() for part in relation)
+        if key[0] in {"memory", "system", "temp"} or key[1] in {"information_schema", "pg_catalog"}:
+            raise Unsupported("Relation names a reserved replay namespace")
+        if key in targets:
+            raise Unsupported("Duplicate replay relation")
+        targets.add(key)
+        catalogs.setdefault(key[0], catalog)
+        schemas.setdefault(key[:2], (catalog, schema))
+    if len(catalogs) > MAX_REPLAY_CATALOGS or len(schemas) > MAX_REPLAY_SCHEMAS:
+        raise Unsupported(f"At most {MAX_REPLAY_CATALOGS} catalogs and {MAX_REPLAY_SCHEMAS} schemas are supported")
+    return catalogs.values(), schemas.values()
+
+
 def parse_manifest(manifest):
     if not isinstance(manifest, dict) or set(manifest) - {"sources", "static_tables"}:
         raise Unsupported("Expected a manifest with sources and optional static_tables")
@@ -100,7 +139,7 @@ def parse_manifest(manifest):
         raise Unsupported(f"At most {MAX_TABLES} tables are supported")
     required = {"name", "ledger", "keys", "columns", "retained_from", "retained_through"}
     for source in sources:
-        if not isinstance(source, dict) or set(source) != required:
+        if not isinstance(source, dict) or not required <= set(source) <= required | {"relation"}:
             raise Unsupported("Each source needs name, ledger, keys, columns and retention bounds")
         identifier(source["name"])
         identifier(source["ledger"])
@@ -218,16 +257,16 @@ def load_source(connection, source, cutoff, as_of):
     return schema[:-3], before, after
 
 
-def insert(connection, table, width, rows):
+def insert(connection, relation, width, rows):
     if rows:
         placeholders = ", ".join("?" for _ in range(width))
-        connection.executemany(f"INSERT INTO {identifier(table)} VALUES ({placeholders})", rows)
+        connection.executemany(f"INSERT INTO {qualified(relation)} VALUES ({placeholders})", rows)
 
 
-def materialize(connection, name, schema, rows):
+def materialize(connection, relation, schema, rows):
     definitions = ", ".join(f"{identifier(column)} {sql_type}" for column, sql_type in schema)
-    connection.execute(f"CREATE TABLE {identifier(name)} ({definitions})")
-    insert(connection, name, len(schema), rows)
+    connection.execute(f"CREATE TABLE {qualified(relation)} ({definitions})")
+    insert(connection, relation, len(schema), rows)
 
 
 def snapshot_rows(snapshot):
@@ -303,11 +342,12 @@ def describe_revision(row, columns):
 
 
 def revert(connection, source, key, wanted):
-    table = identifier(source["name"])
+    relation = replay_relation(source)
+    table = qualified(relation)
     condition = " AND ".join(f"{identifier(column)} = ?" for column in source["keys"])
     connection.execute(f"DELETE FROM {table} WHERE {condition}", key)
     if wanted is not None and not wanted[-1]:
-        insert(connection, source["name"], len(source["columns"]), [wanted[:-3]])
+        insert(connection, relation, len(source["columns"]), [wanted[:-3]])
 
 
 def reference_match(reference, cutoff, audit):
@@ -332,9 +372,11 @@ def audit(db_path, manifest, sql_bytes, cutoff, as_of, reference=None):
     if cutoff > as_of:
         raise Unsupported("Cutoff must be at or before audit time")
     sources, static = parse_manifest(manifest)
+    catalogs, schemas = mapped_schemas(sources)
     bounds = [
         {"source": source["name"], "retained_from": portable(utc(source["retained_from"])),
-         "retained_through": portable(utc(source["retained_through"]))}
+         "retained_through": portable(utc(source["retained_through"])),
+         **({"relation": source["relation"]} if "relation" in source else {})}
         for source in sources
     ]
     report = {
@@ -353,16 +395,21 @@ def audit(db_path, manifest, sql_bytes, cutoff, as_of, reference=None):
     with (connection(str(db_path.resolve()), read_only=True) as original,
           connection() as replay):
         verify_statement(replay, query)
+        for catalog in catalogs:
+            replay.execute(f"ATTACH ':memory:' AS {identifier(catalog)}")
+        for catalog, schema in schemas:
+            replay.execute(f"CREATE SCHEMA IF NOT EXISTS {qualified((catalog, schema))}")
         original.execute("BEGIN TRANSACTION")
         for table in static:
             schema, rows = read_table(original, table)
-            materialize(replay, table, schema, rows)
+            materialize(replay, (table,), schema, rows)
         snapshots = []
         pending = []
         for source in sources:
             schema, before, after = load_source(original, source, cutoff, as_of)
-            materialize(replay, source["name"], schema, snapshot_rows(before))
-            snapshots.append((source["name"], schema, after))
+            relation = replay_relation(source)
+            materialize(replay, relation, schema, snapshot_rows(before))
+            snapshots.append((relation, schema, after))
             keys = sorted(before.keys() | after.keys(),
                           key=lambda key: canonical([portable(value) for value in key]))
             for key in keys:
@@ -373,9 +420,9 @@ def audit(db_path, manifest, sql_bytes, cutoff, as_of, reference=None):
                         raise Unsupported(f"Found more than {MAX_CHANGES} changed keys")
         original.execute("COMMIT")
         cutoff_result = stable_result(replay, query)
-        for name, schema, snapshot in snapshots:
-            replay.execute(f"DELETE FROM {identifier(name)}")
-            insert(replay, name, len(schema), snapshot_rows(snapshot))
+        for relation, schema, snapshot in snapshots:
+            replay.execute(f"DELETE FROM {qualified(relation)}")
+            insert(replay, relation, len(schema), snapshot_rows(snapshot))
         audit_result = stable_result(replay, query)
         match_schema(cutoff_result, audit_result)
         changes = []

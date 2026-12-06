@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Replay fully qualified dbt DuckDB sources through explicit in-memory relation mappings.
+
 ## 0.1.0
 
 - Replay a deterministic feature SELECT on two availability-time snapshots in DuckDB.

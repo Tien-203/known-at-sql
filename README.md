@@ -51,6 +51,14 @@ The evidence records the query digest, input cutoffs, results, and changed row v
 | 2 | Indeterminate because history or reference evidence is insufficient |
 | 3 | Unsupported input or an execution failure |
 
+## Replay compiled dbt SQL
+
+For a source referenced by a fully qualified name, add an optional `"relation": ["warehouse", "facts", "inventory"]` to its manifest entry. Supply each identifier separately. The `name` stays the unique evidence label and `ledger` still names a base table in the input database's main schema. This lets `warehouse.facts.inventory` and `warehouse.dims.inventory` bind independently. The evidence's retention entries show their mapped relations.
+
+The CLI makes at most four new in-memory catalogs and eight mapped schemas, within the existing table limit. It rejects duplicate targets case-insensitively and reserves the built-in catalogs and system schemas. Unmapped source and static table names keep their existing behavior. Static tables use unqualified names. The SQL must remain a single deterministic SELECT. Catalog aliases exist only in replay memory, with external access and extension loading disabled. The audit relies on the declared history and visibility clock. Missing coverage returns indeterminate.
+
+The [dbt DuckDB walkthrough](examples/dbt_duckdb/README.md) compiles a two-schema model and verifies the exact SQL digest against independent synthetic snapshots.
+
 ## Trust boundary
 
 Use `--trust-local-inputs` only for a database, manifest, query and reference you have reviewed. The CLI opens the source database read-only and evaluates the model over in-memory relations with DuckDB external access disabled. These checks limit the supported workflow. Run this tool under your own trusted local account. Review evidence before sharing because it can contain input and result values.

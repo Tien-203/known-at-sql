@@ -1,0 +1,12 @@
+version: 2
+sources:
+  - name: facts
+    database: warehouse
+    schema: facts
+    tables:
+      - name: inventory
+  - name: dims
+    database: warehouse
+    schema: dims
+    tables:
+      - name: inventory
