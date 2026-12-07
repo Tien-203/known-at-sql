@@ -4,7 +4,9 @@ Replay an existing feature query against two versions of its inputs, then inspec
 
 ## Demo
 
-[Watch the 68-second Gemini-narrated demo](https://github.com/Tien-203/known-at-sql/releases/download/v0.2.0/known-at-sql-demo.mp4). It shows an unchanged dbt-compiled query replaying from 30 to 92 on synthetic data, then isolates the two source revisions.
+This 68-second demo replays an unchanged dbt-compiled query from 30 to 92 on synthetic data, then isolates the two source revisions.
+
+https://github.com/user-attachments/assets/a9b92513-6bf2-434d-b554-6438546096dc
 
 [Run the same dbt walkthrough](examples/dbt_duckdb/README.md).
 
